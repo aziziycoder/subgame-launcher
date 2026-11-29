@@ -2,8 +2,35 @@ import { app, BrowserWindow, ipcMain, dialog, shell, session } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import https from 'https';
-import http from 'http';
-import { spawn } from 'child_process';
+import crypto from 'crypto';
+import { spawn, execFileSync } from 'child_process';
+
+const ALLOWED_UPDATE_HOSTS = new Set([
+  'subgame.uz',
+  'www.subgame.uz',
+  'api.subgame.uz',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+function isAllowedUpdateUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && ALLOWED_UPDATE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isSafeHttpsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 import { getHardwareId } from './hwid';
 import { loadLicenseStore, activateLicense } from './license';
 import { launchGameWithProtection, injectSubtitleFile, getSubtitleCacheDir, evaluateVariantRules } from './gameRunner';
@@ -77,7 +104,7 @@ function createWindow() {
       preload: path.join(__dirname, '../preload/preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
     },
     title: 'SubGame Launcher',
   });
@@ -85,23 +112,42 @@ function createWindow() {
   const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   mainWindow.webContents.setUserAgent(CHROME_UA);
 
+  // Prevent main window from navigating away to untrusted origins
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    if (devUrl && navUrl.startsWith(devUrl)) return;
+    if (navUrl.startsWith('file://')) return;
+    event.preventDefault();
+    if (isSafeHttpsUrl(navUrl)) {
+      shell.openExternal(navUrl);
+    }
+  });
+
   // Handle Google OAuth Popups in Electron
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.includes('accounts.google.com') || url.includes('oauth')) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          autoHideMenuBar: true,
-          width: 520,
-          height: 680,
-          webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' && parsed.hostname === 'accounts.google.com') {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            autoHideMenuBar: true,
+            width: 520,
+            height: 680,
+            webPreferences: {
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+            },
           },
-        },
-      };
+        };
+      }
+      if (parsed.protocol === 'https:') {
+        shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed URLs
     }
-    shell.openExternal(url);
     return { action: 'deny' };
   });
 
@@ -111,13 +157,26 @@ function createWindow() {
   if (isDev && process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    // In production packaged app, check if a lightweight delta patch update exists in userData
-    // exe ichidagi interfeys. app.getAppPath() ishlatiladi: main kod patchdan yuklanganda
-    // __dirname userData ichini ko'rsatadi.
+    // In production packaged app, check if a signed delta patch update exists in userData
     const indexPath = path.join(app.getAppPath(), 'dist', 'index.html');
-    const userUpdateIndex = path.join(app.getPath('userData'), 'update', 'dist', 'index.html');
+    const userUpdateDist = path.join(app.getPath('userData'), 'update', 'dist');
+    const userUpdateIndex = path.join(userUpdateDist, 'index.html');
     const patchesActive = app.isPackaged || process.env.SUBGAME_DEV_PATCHES === '1';
+    let verifiedPatch = false;
     if (patchesActive && fs.existsSync(userUpdateIndex)) {
+      try {
+        const manifest = verifyPatchDir(userUpdateDist);
+        if (compareSemver(manifest.version, app.getVersion()) > 0) {
+          verifiedPatch = true;
+        }
+      } catch (verifyErr) {
+        console.warn('Rejected unverified UI patch, removing:', verifyErr);
+        try {
+          fs.rmSync(path.join(app.getPath('userData'), 'update'), { recursive: true, force: true });
+        } catch {}
+      }
+    }
+    if (verifiedPatch) {
       mainWindow.loadFile(userUpdateIndex).catch((err) => {
         console.warn('Failed to load user update index, falling back to bundled:', err);
         mainWindow?.loadFile(indexPath);
@@ -171,9 +230,9 @@ ipcMain.on('window-control', (_, action: 'minimize' | 'maximize' | 'close') => {
   }
 });
 
-// IPC: Open External URL in default browser
+// IPC: Open External URL in default browser (HTTPS only)
 ipcMain.on('open-external', (_, url: string) => {
-  if (url && (url.startsWith('https://') || url.startsWith('http://'))) {
+  if (url && isSafeHttpsUrl(url)) {
     shell.openExternal(url);
   }
 });
@@ -270,11 +329,12 @@ ipcMain.handle('check-local-dubbing', async (_, gameId: string, exePath: string)
   }
 });
 
-// IPC: Open Game Folder in Explorer
+// IPC: Open Game Folder in Explorer (local drive paths only, blocks UNC/SMB)
 ipcMain.handle('open-game-folder', async (_, exePath: string) => {
-  if (exePath) {
-    const dir = fs.existsSync(exePath) && fs.statSync(exePath).isFile() ? path.dirname(exePath) : exePath;
-    if (fs.existsSync(dir)) {
+  if (exePath && typeof exePath === 'string' && /^[a-zA-Z]:[\\/]/.test(exePath)) {
+    const resolved = path.resolve(exePath);
+    const dir = fs.existsSync(resolved) && fs.statSync(resolved).isFile() ? path.dirname(resolved) : resolved;
+    if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
       shell.openPath(dir);
       return true;
     }
@@ -307,20 +367,34 @@ ipcMain.handle('get-update-info', () => ({
 // IPC: Download Launcher Update with progress (Supports both .zip patch and .exe full update)
 ipcMain.handle('download-update', async (_, downloadUrl: string) => {
   try {
+    if (!downloadUrl || !isAllowedUpdateUrl(downloadUrl)) {
+      return { success: false, error: 'Yangilanish manzili ruxsat etilmagan.' };
+    }
+
     const isZip = downloadUrl.toLowerCase().includes('.zip');
-    const tempDir = app.getPath('temp');
+    const updatesDir = path.join(app.getPath('userData'), 'updates');
+    fs.mkdirSync(updatesDir, { recursive: true });
+    const nonce = crypto.randomBytes(8).toString('hex');
     const destPath = isZip
-      ? path.join(tempDir, 'SubGame-Launcher-Patch.zip')
-      : path.join(tempDir, 'SubGame-Launcher-Update.exe');
+      ? path.join(updatesDir, `SubGame-Patch-${nonce}.zip`)
+      : path.join(updatesDir, `SubGame-Update-${nonce}.exe`);
 
     return await new Promise<{ success: boolean; tempPath?: string; error?: string }>((resolve) => {
-      function doDownload(targetUrl: string) {
-        const client = targetUrl.startsWith('https') ? https : http;
-        const req = client.get(targetUrl, (res) => {
+      function doDownload(targetUrl: string, hops = 0) {
+        if (hops > 5) {
+          return resolve({ success: false, error: 'Juda ko‘p yo‘naltirish (redirect).' });
+        }
+        if (!isAllowedUpdateUrl(targetUrl)) {
+          return resolve({ success: false, error: 'Yo‘naltirilgan manzil ruxsat etilmagan.' });
+        }
+        const req = https.get(targetUrl, { timeout: 30_000 }, (res) => {
           if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-            return doDownload(res.headers.location);
+            const nextUrl = new URL(res.headers.location, targetUrl).toString();
+            res.resume();
+            return doDownload(nextUrl, hops + 1);
           }
           if (res.statusCode !== 200) {
+            res.resume();
             return resolve({ success: false, error: `Server xatosi: HTTP ${res.statusCode}` });
           }
 
@@ -349,6 +423,10 @@ ipcMain.handle('download-update', async (_, downloadUrl: string) => {
           });
         });
 
+        req.on('timeout', () => {
+          req.destroy(new Error('Yuklab olish vaqti tugadi.'));
+        });
+
         req.on('error', (err) => {
           try { fs.unlinkSync(destPath); } catch {}
           resolve({ success: false, error: err.message });
@@ -365,12 +443,17 @@ ipcMain.handle('download-update', async (_, downloadUrl: string) => {
 // IPC: Apply Update & Restart (Instant .zip extraction or PowerShell .exe swap)
 ipcMain.handle('apply-update', async (_, tempPath: string) => {
   try {
-    if (!fs.existsSync(tempPath)) {
-      return { success: false, error: 'Yangilanish fayli topilmadi.' };
+    if (!tempPath || typeof tempPath !== 'string') {
+      return { success: false, error: 'Yangilanish fayli noto‘g‘ri.' };
+    }
+    const updatesRoot = path.resolve(app.getPath('userData'), 'updates');
+    const resolvedTemp = path.resolve(tempPath);
+    if (!resolvedTemp.startsWith(updatesRoot + path.sep) || !fs.existsSync(resolvedTemp)) {
+      return { success: false, error: 'Yangilanish fayli ruxsat etilgan papkada topilmadi.' };
     }
 
     // 1. Fast Delta Patch Update (.zip)
-    if (tempPath.toLowerCase().endsWith('.zip')) {
+    if (resolvedTemp.toLowerCase().endsWith('.zip')) {
       const userData = app.getPath('userData');
       const updateDir = path.join(userData, 'update');
       const updateDistDir = path.join(updateDir, 'dist');
@@ -378,22 +461,26 @@ ipcMain.handle('apply-update', async (_, tempPath: string) => {
       fs.rmSync(stagingDir, { recursive: true, force: true });
       fs.mkdirSync(stagingDir, { recursive: true });
 
-      const { execSync } = require('child_process');
       let extracted = false;
 
-      // Try tar.exe (native on modern Windows)
+      // Try tar.exe (native on modern Windows) using argument array — zero shell injection
       try {
-        execSync(`tar -xf "${tempPath}" -C "${stagingDir}"`, { stdio: 'ignore' });
+        execFileSync('tar', ['-xf', resolvedTemp, '-C', stagingDir], { stdio: 'ignore', windowsHide: true });
         extracted = true;
       } catch {
         // Fallback to powershell Expand-Archive
       }
 
       if (!extracted) {
-        const escapedZip = tempPath.replace(/'/g, "''");
-        const escapedDest = stagingDir.replace(/'/g, "''");
-        const psCmd = `Expand-Archive -LiteralPath '${escapedZip}' -DestinationPath '${escapedDest}' -Force`;
-        execSync(`powershell -NoProfile -Command "${psCmd}"`, { stdio: 'ignore' });
+        execFileSync(
+          'powershell',
+          ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:SG_ZIP -DestinationPath $env:SG_DEST -Force'],
+          {
+            env: { ...process.env, SG_ZIP: resolvedTemp, SG_DEST: stagingDir },
+            stdio: 'ignore',
+            windowsHide: true,
+          }
+        );
       }
 
       // Faqat imzosi to'g'ri patchni o'rnatamiz; aks holda to'liq yangilanishga o'tiladi
@@ -403,7 +490,7 @@ ipcMain.handle('apply-update', async (_, tempPath: string) => {
       } catch (verifyErr: any) {
         console.warn('Patch rejected:', verifyErr?.message);
         fs.rmSync(stagingDir, { recursive: true, force: true });
-        try { fs.unlinkSync(tempPath); } catch {}
+        try { fs.unlinkSync(resolvedTemp); } catch {}
         return {
           success: false,
           fallbackToFull: true,
@@ -415,7 +502,7 @@ ipcMain.handle('apply-update', async (_, tempPath: string) => {
       fs.renameSync(stagingDir, updateDistDir);
       try { fs.unlinkSync(path.join(updateDir, 'boot-pending')); } catch {}
 
-      try { fs.unlinkSync(tempPath); } catch {}
+      try { fs.unlinkSync(resolvedTemp); } catch {}
 
       // Fast relaunch directly into the updated UI
       app.relaunch();
@@ -430,17 +517,10 @@ ipcMain.handle('apply-update', async (_, tempPath: string) => {
     const currentExe = launcherExePath();
     const oldPid = process.pid;
 
-    const escapedTemp = tempPath.replace(/'/g, "''");
-    const escapedDest = currentExe.replace(/'/g, "''");
-
-    // Portable exe'da foydalanuvchi ochgan fayl (dest) ilova yopilguncha o'rovchi jarayon tomonidan band
-    // turadi. Shuning uchun u bo'shashini kutamiz va nusxa xatosini haqiqatan ushlaymiz (-ErrorAction Stop;
-    // 1.4.0 da xato catch ga tushmay, yangilanish faylini o'chirib, eski exe'ni qayta ochardi).
-    // Baribir yozib bo'lmasa, yangi exe'ni TEMP dan ochamiz: rescueFromTempLaunch uni ish stoliga saqlaydi.
     const psCommand = [
       `$oldPid = ${oldPid};`,
-      `$temp = '${escapedTemp}';`,
-      `$dest = '${escapedDest}';`,
+      '$temp = $env:SG_TEMP;',
+      '$dest = $env:SG_DEST;',
       'Wait-Process -Id $oldPid -Timeout 20 -ErrorAction SilentlyContinue;',
       '$deadline = (Get-Date).AddSeconds(30);',
       'while (((Get-Date) -lt $deadline) -and (Get-Process | Where-Object { $_.Path -eq $dest })) { Start-Sleep -Milliseconds 500; }',
@@ -450,6 +530,7 @@ ipcMain.handle('apply-update', async (_, tempPath: string) => {
     ].join(' ');
 
     const child = spawn('powershell', ['-WindowStyle', 'Hidden', '-NoProfile', '-Command', psCommand], {
+      env: { ...process.env, SG_TEMP: resolvedTemp, SG_DEST: currentExe },
       detached: true,
       stdio: 'ignore',
       windowsHide: true,

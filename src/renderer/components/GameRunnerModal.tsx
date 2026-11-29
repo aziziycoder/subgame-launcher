@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Play, FolderOpen, AlertCircle, X, CheckCircle2, Loader2, Sparkles, Globe, DownloadCloud, ExternalLink, ShieldCheck, Trash2, Mic, FileText, Gamepad2 } from 'lucide-react';
 import { LauncherGame } from '../data/launcherGames';
 import type { SubtitleRemovalInfo } from '../types';
+import { getAccessToken } from '../services/apiClient';
 
 function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -209,6 +210,7 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     useDubbing: Boolean(game.hasDubbing && launchMode === 'dubbing'),
     dubbingDownloadUrl: game.dubbingDownloadUrl,
     dubbingVersion: game.dubbingVersion,
+    authToken: getAccessToken() || undefined,
   });
 
   // Eski (1.4.5 gacha) main kodda bu IPC yo'q: tugma ko'rinmaydi

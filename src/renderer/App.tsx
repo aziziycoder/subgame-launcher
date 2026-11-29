@@ -157,6 +157,13 @@ export function App() {
     handleCheckForUpdates(false);
   }, []);
 
+  // Re-fetch game catalog after sign-in so licensed download URLs are populated
+  useEffect(() => {
+    if (user?.uid) {
+      loadDynamicGames();
+    }
+  }, [user?.uid]);
+
   useEffect(() => {
     if (!pairingError) return;
     setUpdateToast(pairingError);
