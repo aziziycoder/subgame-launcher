@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import https from 'https';
 import http from 'http';
-import { app } from 'electron';
+import { app, shell } from 'electron';
 import { isGameActivated } from './license';
 import { decryptData } from './crypto';
 import { isRangePatch, applyRangePatch, restoreRangePatch, POWERSHELL_RANGE_RESTORE } from './rangePatch';
@@ -70,9 +70,37 @@ const DEFAULT_STARTUP_GRACE_SEC = 30;
 interface LaunchPlan {
   /** Ishga tushiriladigan exe (o'yinning o'zi yoki uning launcheri) */
   exePath: string;
+  /** Steam orqali ochilishi shart bo'lgan o'yinlar uchun AppID (steam://rungameid/<id>) */
+  steamAppId?: string;
   /** Kuzatiladigan o'yin jarayoni nomining boshi */
   processPattern: string;
   startupGraceSec: number;
+}
+
+/**
+ * Steam kutubxonasidagi (steamapps/common/<folder>) o'yin uchun appmanifest_*.acf dan AppID ni aniqlash
+ */
+function detectSteamAppId(gameDir: string): string | undefined {
+  try {
+    const folderName = path.basename(gameDir).toLowerCase();
+    const commonDir = path.dirname(gameDir);
+    if (path.basename(commonDir).toLowerCase() !== 'common') return undefined;
+    const steamAppsDir = path.dirname(commonDir);
+    if (!fs.existsSync(steamAppsDir)) return undefined;
+
+    const files = fs.readdirSync(steamAppsDir).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
+    for (const f of files) {
+      try {
+        const content = fs.readFileSync(path.join(steamAppsDir, f), 'utf8');
+        const installDirMatch = content.match(/"installdir"\s+"([^"]+)"/i);
+        if (installDirMatch && installDirMatch[1].toLowerCase() === folderName) {
+          const appIdMatch = content.match(/"appid"\s+"(\d+)"/i);
+          if (appIdMatch) return appIdMatch[1];
+        }
+      } catch {}
+    }
+  } catch {}
+  return undefined;
 }
 
 /**
@@ -98,6 +126,22 @@ export function resolveLaunchPlan(config: GameLaunchConfig, gameDir: string): La
       processPattern: 'RDR2',
       startupGraceSec: 300,
     };
+  }
+
+  if (config.gameId === 'mafia-definitive-edition') {
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameDir, '2kLauncherRemoved.txt')) ||
+      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+    if (isSteam) {
+      const steamAppId = detectSteamAppId(gameDir) || '1030840';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'mafiadefinitiveedition',
+        startupGraceSec: 180,
+      };
+    }
   }
 
   return { exePath: config.gameExePath, processPattern, startupGraceSec: DEFAULT_STARTUP_GRACE_SEC };
@@ -1153,28 +1197,44 @@ export async function launchGameWithProtection(
 
     // 4. Launch Game process
     let gameProcess: ChildProcess | null = null;
-    try {
-      gameProcess = await spawnGameProcess(plan.exePath, gameDir);
-    } catch (spawnErr: any) {
-      let started = false;
-      if (needsElevation(spawnErr)) {
-        onStatusUpdate("O'yin administrator ruxsatini so'rayapti...");
-        try {
-          await startGameElevated(plan.exePath, gameDir);
-          started = true;
-        } catch {}
-      }
-      if (!started) {
+    if (plan.steamAppId) {
+      try {
+        onStatusUpdate("Steam orqali o'yin ishga tushirilmoqda...");
+        await shell.openExternal(`steam://rungameid/${plan.steamAppId}`);
+      } catch (steamErr: any) {
         if (shouldInject && injectedList.length > 0) {
           await restoreInjectedFiles(injectedList, config.gameExePath);
           clearLastInjectedManifest(config.gameId);
         }
         return {
           success: false,
-          message: needsElevation(spawnErr)
-            ? "O'yin administrator ruxsatisiz ishga tushmaydi. So'rov oynasida \"Ha\" ni bosing yoki o'yin exe faylining Compatibility sozlamasidan \"Run this program as an administrator\" belgisini olib tashlang."
-            : `O'yinni ishga tushirib bo'lmadi: ${hideFileDetails(spawnErr)}`,
+          message: `Steam orqali o'yinni ochib bo'lmadi. Steam ilovasi o'rnatilgan va ochiqligini tekshiring: ${hideFileDetails(steamErr)}`,
         };
+      }
+    } else {
+      try {
+        gameProcess = await spawnGameProcess(plan.exePath, gameDir);
+      } catch (spawnErr: any) {
+        let started = false;
+        if (needsElevation(spawnErr)) {
+          onStatusUpdate("O'yin administrator ruxsatini so'rayapti...");
+          try {
+            await startGameElevated(plan.exePath, gameDir);
+            started = true;
+          } catch {}
+        }
+        if (!started) {
+          if (shouldInject && injectedList.length > 0) {
+            await restoreInjectedFiles(injectedList, config.gameExePath);
+            clearLastInjectedManifest(config.gameId);
+          }
+          return {
+            success: false,
+            message: needsElevation(spawnErr)
+              ? "O'yin administrator ruxsatisiz ishga tushmaydi. So'rov oynasida \"Ha\" ni bosing yoki o'yin exe faylining Compatibility sozlamasidan \"Run this program as an administrator\" belgisini olib tashlang."
+              : `O'yinni ishga tushirib bo'lmadi: ${hideFileDetails(spawnErr)}`,
+          };
+        }
       }
     }
 
