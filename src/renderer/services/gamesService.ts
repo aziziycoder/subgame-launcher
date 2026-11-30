@@ -148,3 +148,15 @@ export async function fetchLauncherGames(): Promise<LauncherGame[]> {
   console.error('[Launcher] Failed to fetch games from the backend.');
   return [];
 }
+
+/**
+ * Fetch a single game fresh from the backend (with current auth token) so newly
+ * licensed download URLs are always available even if the catalog was loaded before login/purchase.
+ */
+export async function fetchLauncherGameBySlug(slug: string): Promise<LauncherGame | null> {
+  const data = await fetchFromBackend<any>(`api/v1/games/${encodeURIComponent(slug)}/`);
+  if (data && data.title) {
+    return mapRawGameToLauncherGame(data, slug);
+  }
+  return null;
+}
