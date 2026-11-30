@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Play, FolderOpen, AlertCircle, X, CheckCircle2, Loader2, Sparkles, Globe, DownloadCloud, ExternalLink, ShieldCheck, Trash2, Mic, FileText, Gamepad2 } from 'lucide-react';
 import { LauncherGame } from '../data/launcherGames';
 import type { SubtitleRemovalInfo } from '../types';
+import { getAccessToken } from '../services/apiClient';
+import { fetchLauncherGameBySlug } from '../services/gamesService';
 
 function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
@@ -209,7 +211,33 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     useDubbing: Boolean(game.hasDubbing && launchMode === 'dubbing'),
     dubbingDownloadUrl: game.dubbingDownloadUrl,
     dubbingVersion: game.dubbingVersion,
+    authToken: getAccessToken() || undefined,
   });
+
+  const resolveSubtitleConfig = async () => {
+    const config = buildSubtitleConfig();
+    const needsSubUrl = !config.skipSubtitleInjection && !config.subtitleDownloadUrl;
+    const needsDubUrl = config.useDubbing && !config.dubbingDownloadUrl;
+
+    if (needsSubUrl || needsDubUrl) {
+      setStatusMessage('Yuklab olish havolasi yangilanmoqda...');
+      const fresh = await fetchLauncherGameBySlug(game.slug || game.id);
+      if (fresh) {
+        const freshVariant = variantKey
+          ? fresh.variants?.find((v) => v.key === variantKey)
+          : undefined;
+        if (needsSubUrl) {
+          config.subtitleDownloadUrl = freshVariant?.subtitleDownloadUrl || fresh.subtitleDownloadUrl;
+        }
+        if (needsDubUrl) {
+          config.dubbingDownloadUrl = fresh.dubbingDownloadUrl;
+        }
+      }
+      config.authToken = getAccessToken() || undefined;
+    }
+
+    return config;
+  };
 
   // Eski (1.4.5 gacha) main kodda bu IPC yo'q: tugma ko'rinmaydi
   const canRemove = !isStandalone && Boolean(window.subgame?.getSubtitleRemovalInfo && window.subgame?.removeSubtitle);
@@ -328,7 +356,8 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     setStatusMessage("Subtitr tayyorlanmoqda...");
 
     try {
-      const res = await window.subgame?.installSubtitle(buildSubtitleConfig());
+      const config = await resolveSubtitleConfig();
+      const res = await window.subgame?.installSubtitle(config);
 
       if (res?.success) {
         setInstalledSubtitleVersion(targetVersion);
@@ -339,9 +368,11 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
         setStatusMessage('');
       } else {
         setError(res?.message || "Subtitrni joylashda xatolik yuz berdi.");
+        setStatusMessage('');
       }
     } catch (err: any) {
       setError(err?.message || "Kutilmagan xatolik yuz berdi.");
+      setStatusMessage('');
     } finally {
       setInstalling(false);
     }
@@ -384,16 +415,19 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     setStatusMessage('Boshlanmoqda...');
 
     try {
-      const res = await window.subgame?.launchGame(buildSubtitleConfig());
+      const config = await resolveSubtitleConfig();
+      const res = await window.subgame?.launchGame(config);
 
       if (!res?.success) {
         setError(res?.message || "O'yinni ishga tushirishda xatolik yuz berdi");
+        setStatusMessage('');
         setLaunching(false);
       } else {
         setSuccessMessage("O'yin o'zbekcha subtitrlar bilan ishga tushirildi!");
       }
     } catch (err: any) {
       setError(err?.message || 'Kutilmagan xatolik yuz berdi');
+      setStatusMessage('');
       setLaunching(false);
     }
   };

@@ -29,6 +29,29 @@ export interface GameLaunchConfig {
   useDubbing?: boolean;
   dubbingDownloadUrl?: string;
   dubbingVersion?: string;
+  authToken?: string;
+}
+
+function isSafeSegment(val: string): boolean {
+  return Boolean(val) && /^[a-zA-Z0-9._-]+$/.test(val) && !val.includes('..');
+}
+
+function safeExtractZip(zipPath: string, destDir: string): void {
+  // 1. Native Windows tar.exe via argument array (no shell interpolation)
+  try {
+    execFileSync('tar', ['-xf', zipPath, '-C', destDir], { stdio: 'ignore', windowsHide: true });
+    return;
+  } catch {}
+  // 2. PowerShell Expand-Archive via env vars (no shell interpolation)
+  execFileSync(
+    'powershell',
+    ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:SG_ZIP -DestinationPath $env:SG_DEST -Force'],
+    {
+      env: { ...process.env, SG_ZIP: zipPath, SG_DEST: destDir },
+      stdio: 'ignore',
+      windowsHide: true,
+    }
+  );
 }
 
 interface RunningGameSession {
@@ -194,8 +217,19 @@ export function safeCopyFileSync(source: string, destination: string): void {
   } catch (err: any) {
     if (err.code === 'EPERM' || err.code === 'EACCES') {
       try {
-        const psCommand = `powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -Command Copy-Item -LiteralPath \\'${source}\\' -Destination \\'${destination}\\' -Force'"`;
-        execSync(psCommand, { stdio: 'ignore' });
+        execFileSync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            'Start-Process powershell -Verb RunAs -Wait -ArgumentList @("-NoProfile", "-Command", "Copy-Item -LiteralPath $env:SG_SRC -Destination $env:SG_DST -Force")',
+          ],
+          {
+            env: { ...process.env, SG_SRC: source, SG_DST: destination },
+            stdio: 'ignore',
+            windowsHide: true,
+          }
+        );
         if (fs.existsSync(destination)) {
           return;
         }
@@ -479,12 +513,25 @@ export function formatDownloadUrl(rawUrl: string): string {
 /**
  * Subtitr faylini serverdan 0-100% progress bilan yuklab olish
  */
+const AUTH_TOKEN_HOSTS = new Set(['api.subgame.uz', 'subgame.uz', 'www.subgame.uz', 'localhost', '127.0.0.1']);
+
 export async function downloadSubtitleFile(
   rawUrl: string,
   destPath: string,
-  onStatusUpdate?: (status: any) => void
+  onStatusUpdate?: (status: any) => void,
+  authToken?: string,
+  redirectCount = 0
 ): Promise<void> {
+  if (redirectCount > 5) {
+    throw new Error('Juda ko‘p yo‘naltirish (redirect) aniqlandi.');
+  }
   const url = formatDownloadUrl(rawUrl);
+  const parsedUrl = new URL(url);
+  const isLocalDev = parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1';
+  if (parsedUrl.protocol !== 'https:' && !(isLocalDev && parsedUrl.protocol === 'http:')) {
+    throw new Error('Faqat xavfsiz HTTPS havoladan yuklab olishga ruxsat beriladi.');
+  }
+
   const dir = path.dirname(destPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -498,17 +545,24 @@ export async function downloadSubtitleFile(
     message: 'Serverga ulanmoqda...'
   });
 
+  const headers: Record<string, string> = {};
+  if (authToken && AUTH_TOKEN_HOSTS.has(parsedUrl.hostname.toLowerCase())) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
   return new Promise((resolve, reject) => {
-    const client = url.startsWith('https') ? https : http;
-    const req = client.get(url, (res) => {
+    const client = parsedUrl.protocol === 'https:' ? https : http;
+    const req = client.get(url, { headers, timeout: 30_000 }, (res) => {
       // 301, 302, 303, 307 redirectlarni xavfsiz boshqarish
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         let redirectUrl = res.headers.location;
         if (!redirectUrl.startsWith('http')) {
-          const parsedOrigin = new URL(url).origin;
-          redirectUrl = new URL(redirectUrl, parsedOrigin).href;
+          redirectUrl = new URL(redirectUrl, parsedUrl.origin).href;
         }
-        return downloadSubtitleFile(redirectUrl, destPath, onStatusUpdate).then(resolve).catch(reject);
+        res.resume();
+        return downloadSubtitleFile(redirectUrl, destPath, onStatusUpdate, authToken, redirectCount + 1)
+          .then(resolve)
+          .catch(reject);
       }
 
       if (res.statusCode !== 200) {
@@ -707,8 +761,11 @@ export async function injectSubtitleFile(
         }
 
         const tempDownloadPath = path.join(userSubDir, `temp_download_${Date.now()}.zip`);
+        if (!isSafeSegment(config.gameId)) {
+          throw new Error('Noto‘g‘ri o‘yin identifikatori.');
+        }
         onStatusUpdate?.("Subtitr serverdan yuklanmoqda...");
-        await downloadSubtitleFile(config.subtitleDownloadUrl, tempDownloadPath, onStatusUpdate);
+        await downloadSubtitleFile(config.subtitleDownloadUrl, tempDownloadPath, onStatusUpdate, config.authToken);
 
         if (fs.existsSync(tempDownloadPath)) {
           // Fayl turini tekshirish: Zip arxivmi yoki to'g'ridan-to'g'ri faylmi?
@@ -725,21 +782,10 @@ export async function injectSubtitleFile(
           } catch {}
 
           if (isZipFile) {
-            let extracted = false;
-            // 1. Tar orqali tezkor va xavfsiz ochish (Windows 10/11 ichki utilitasi)
             try {
-              execSync(`tar -xf "${tempDownloadPath}" -C "${userSubDir}"`, { stdio: 'ignore', windowsHide: true });
-              extracted = true;
-            } catch {}
-
-            // 2. PowerShell Expand-Archive zaxira usuli
-            if (!extracted) {
-              try {
-                execSync(`powershell -NoProfile -Command "Expand-Archive -LiteralPath '${tempDownloadPath.replace(/'/g, "''")}' -DestinationPath '${userSubDir.replace(/'/g, "''")}' -Force"`, { windowsHide: true });
-                extracted = true;
-              } catch (unzipErr) {
-                console.warn('Zip faylni ochishda xatolik:', unzipErr);
-              }
+              safeExtractZip(tempDownloadPath, userSubDir);
+            } catch (unzipErr) {
+              console.warn('Zip faylni ochishda xatolik:', unzipErr);
             }
             try { fs.unlinkSync(tempDownloadPath); } catch {}
 
@@ -822,7 +868,7 @@ export async function injectSubtitleFile(
             fs.mkdirSync(userSubDir, { recursive: true });
           }
           const downloadedFilePath = path.join(userSubDir, targetFileName);
-          await downloadSubtitleFile(config.subtitleDownloadUrl, downloadedFilePath, onStatusUpdate);
+          await downloadSubtitleFile(config.subtitleDownloadUrl, downloadedFilePath, onStatusUpdate, config.authToken);
           if (fs.existsSync(downloadedFilePath)) {
             let isEncrypted = false;
             try {
@@ -948,27 +994,20 @@ export async function injectSubtitleFile(
       } catch {}
 
       if (!alreadyInstalled) {
+        if (!isSafeSegment(config.gameId)) {
+          throw new Error('Noto‘g‘ri o‘yin identifikatori.');
+        }
         const userDubDir = path.join(app.getPath('userData'), 'dubbing', config.gameId);
         if (!fs.existsSync(userDubDir)) {
           fs.mkdirSync(userDubDir, { recursive: true });
         }
         const tempDubZip = path.join(userDubDir, `dub_${Date.now()}.zip`);
         onStatusUpdate?.("O‘zbekcha dublyaj paketi yuklanmoqda...");
-        await downloadSubtitleFile(config.dubbingDownloadUrl, tempDubZip, onStatusUpdate);
+        await downloadSubtitleFile(config.dubbingDownloadUrl, tempDubZip, onStatusUpdate, config.authToken);
 
         if (fs.existsSync(tempDubZip)) {
           onStatusUpdate?.("Dublyaj fayllari o‘yin papkasiga joylashtirilmoqda...");
-          let extracted = false;
-          try {
-            execSync(`tar -xf "${tempDubZip}" -C "${gameDir}"`, { stdio: 'ignore', windowsHide: true });
-            extracted = true;
-          } catch {}
-          if (!extracted) {
-            execSync(
-              `powershell -NoProfile -Command "Expand-Archive -LiteralPath '${tempDubZip.replace(/'/g, "''")}' -DestinationPath '${gameDir.replace(/'/g, "''")}' -Force"`,
-              { windowsHide: true }
-            );
-          }
+          safeExtractZip(tempDubZip, gameDir);
           try { fs.unlinkSync(tempDubZip); } catch {}
           try { fs.writeFileSync(dubMarkerPath, dubVer, 'utf8'); } catch {}
         }

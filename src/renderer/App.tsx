@@ -157,6 +157,14 @@ export function App() {
     handleCheckForUpdates(false);
   }, []);
 
+  // Re-fetch game catalog after sign-in or when new cloud licenses arrive
+  const cloudLicenseCount = Object.keys(cloudLicenses || {}).length;
+  useEffect(() => {
+    if (user?.uid) {
+      loadDynamicGames();
+    }
+  }, [user?.uid, cloudLicenseCount]);
+
   useEffect(() => {
     if (!pairingError) return;
     setUpdateToast(pairingError);
