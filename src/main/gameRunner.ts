@@ -144,6 +144,64 @@ export function resolveLaunchPlan(config: GameLaunchConfig, gameDir: string): La
     }
   }
 
+  if (config.gameId === 'mafia-ii-definitive-edition') {
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameDir, 'steam_api64.dll')) ||
+      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+    if (isSteam) {
+      const steamAppId = detectSteamAppId(gameDir) || detectSteamAppId(path.dirname(gameDir)) || '1030830';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'Mafia II Definitive Edition',
+        startupGraceSec: 180,
+      };
+    }
+  }
+
+  if (
+    config.gameId === 'cyberpunk-2077' ||
+    config.gameId.toLowerCase().includes('cyberpunk')
+  ) {
+    // Cyberpunk2077.exe odatda <root>/bin/x64 ichida, REDprelauncher.exe esa <root> da joylashgan
+    const gameRootDir =
+      path.basename(gameDir).toLowerCase() === 'x64' &&
+      path.basename(path.dirname(gameDir)).toLowerCase() === 'bin'
+        ? path.resolve(gameDir, '../..')
+        : gameDir;
+
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameRootDir, 'Steam', 'launcher-configuration.json')) ||
+      fs.existsSync(path.join(gameRootDir, 'bin', 'x64', 'GameServicesSteam.dll')) ||
+      fs.existsSync(path.join(gameDir, 'GameServicesSteam.dll')) ||
+      gameRootDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+
+    if (isSteam) {
+      const steamAppId =
+        detectSteamAppId(gameRootDir) ||
+        detectSteamAppId(gameDir) ||
+        detectSteamAppId(path.dirname(gameDir)) ||
+        '1091500';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'Cyberpunk2077',
+        startupGraceSec: 300,
+      };
+    }
+
+    // Torrent / GOG versiyasi: foydalanuvchi REDprelauncher.exe tanlagan bo'lsa ham
+    // bin/x64/Cyberpunk2077.exe ni ochamiz va Cyberpunk2077 jarayonini kuzatamiz
+    const directExe = path.join(gameRootDir, 'bin', 'x64', 'Cyberpunk2077.exe');
+    return {
+      exePath: /^redprelauncher$/i.test(rawExeName) && fs.existsSync(directExe) ? directExe : config.gameExePath,
+      processPattern: 'Cyberpunk2077',
+      startupGraceSec: 180,
+    };
+  }
+
   return { exePath: config.gameExePath, processPattern, startupGraceSec: DEFAULT_STARTUP_GRACE_SEC };
 }
 
@@ -372,10 +430,15 @@ export function evaluateVariantRules(
   };
 
   const resolveFileInDirs = (dir: string, fileName: string): string | null => {
-    const p1 = path.join(dir, fileName);
-    if (fs.existsSync(p1)) return p1;
-    const p2 = path.join(gameDir, fileName);
-    if (fs.existsSync(p2)) return p2;
+    const candidates = [
+      path.join(dir, fileName),
+      path.join(gameDir, fileName),
+      path.resolve(gameDir, '..', fileName),
+      path.resolve(gameDir, '../..', fileName),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
     return null;
   };
 
@@ -509,14 +572,51 @@ export function findSubtitleSource(
  */
 export function resolveTargetDir(gameDir: string, targetRelativeDir?: string): string {
   if (targetRelativeDir) {
-    const candidates = [
+    const normalizedRel = targetRelativeDir.replace(/\\/g, '/').trim();
+    const strippedRel = normalizedRel.replace(/^(\.\.\/)+/, '');
+    const candidates: string[] = [];
+    // Agar ../../ bilan boshlansa, avval gameDir ning o'zida strippedRel (masalan archive/pc/mod)
+    // yoki uning ota papkasi (archive/pc) bor-yo'qligini tekshiramiz — REDprelauncher.exe tanlanganda
+    // oldin tashqarida yaratilib qolgan ../archive/pc/mod ga tushib qolmasligi uchun.
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(path.join(gameDir, strippedRel));
+    }
+    candidates.push(
       path.join(gameDir, targetRelativeDir),
       path.resolve(gameDir, '../../..', targetRelativeDir),
       path.resolve(gameDir, '../..', targetRelativeDir),
-      path.resolve(gameDir, '..', targetRelativeDir),
-    ];
+      path.resolve(gameDir, '..', targetRelativeDir)
+    );
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(
+        path.resolve(gameDir, '../..', strippedRel),
+        path.resolve(gameDir, '..', strippedRel)
+      );
+    }
     for (const c of candidates) {
       if (fs.existsSync(c)) {
+        return c;
+      }
+      // Agar gameDir ichidagi strippedRel ning ota papkasi (masalan <root>/archive/pc) mavjud bo'lsa,
+      // tashqaridagi (../../) eski papkaga o'tmasdan shu yerning o'zida yaratamiz.
+      if (strippedRel && strippedRel !== normalizedRel && c === path.join(gameDir, strippedRel)) {
+        const parent = path.dirname(c);
+        if (parent && parent !== c && fs.existsSync(parent)) {
+          try {
+            fs.mkdirSync(c, { recursive: true });
+          } catch {}
+          return c;
+        }
+      }
+    }
+    // Maqsad papka hali yaratilmagan bo'lsa (masalan Cyberpunk 2077 da archive/pc/mod),
+    // uning ota papkasi (archive/pc) mavjud bo'lgan nomzodni tanlaymiz.
+    for (const c of candidates) {
+      const parent = path.dirname(c);
+      if (parent && parent !== c && fs.existsSync(parent)) {
+        try {
+          fs.mkdirSync(c, { recursive: true });
+        } catch {}
         return c;
       }
     }
@@ -611,6 +711,14 @@ export async function downloadSubtitleFile(
 
       if (res.statusCode !== 200) {
         return reject(new Error(`Server javobi: HTTP ${res.statusCode}`));
+      }
+
+      const contentType = String(res.headers['content-type'] || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        res.resume();
+        return reject(
+          new Error("Yuklab olish havolasi fayl o'rniga HTML sahifa qaytardi (Google Drive limiti yoki noto'g'ri havola).")
+        );
       }
 
       const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
@@ -1212,14 +1320,15 @@ export async function launchGameWithProtection(
         };
       }
     } else {
+      const launchCwd = path.dirname(plan.exePath);
       try {
-        gameProcess = await spawnGameProcess(plan.exePath, gameDir);
+        gameProcess = await spawnGameProcess(plan.exePath, launchCwd);
       } catch (spawnErr: any) {
         let started = false;
         if (needsElevation(spawnErr)) {
           onStatusUpdate("O'yin administrator ruxsatini so'rayapti...");
           try {
-            await startGameElevated(plan.exePath, gameDir);
+            await startGameElevated(plan.exePath, launchCwd);
             started = true;
           } catch {}
         }
