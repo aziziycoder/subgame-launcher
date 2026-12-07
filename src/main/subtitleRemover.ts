@@ -113,14 +113,36 @@ function listFilesRel(dir: string, base = dir): string[] {
 /** injectSubtitleFile dagi maqsad papka bilan bir xil, lekin hech qanday papka yaratmaydi */
 function findTargetDir(gameDir: string, targetRelativeDir?: string): string {
   if (targetRelativeDir) {
-    const candidates = [
+    const normalizedRel = targetRelativeDir.replace(/\\/g, '/').trim();
+    const strippedRel = normalizedRel.replace(/^(\.\.\/)+/, '');
+    const candidates: string[] = [];
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(path.join(gameDir, strippedRel));
+    }
+    candidates.push(
       path.join(gameDir, targetRelativeDir),
       path.resolve(gameDir, '../../..', targetRelativeDir),
       path.resolve(gameDir, '../..', targetRelativeDir),
-      path.resolve(gameDir, '..', targetRelativeDir),
-    ];
-    const found = candidates.find((c) => fs.existsSync(c));
-    if (found) return found;
+      path.resolve(gameDir, '..', targetRelativeDir)
+    );
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(
+        path.resolve(gameDir, '../..', strippedRel),
+        path.resolve(gameDir, '..', strippedRel)
+      );
+    }
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+      if (strippedRel && strippedRel !== normalizedRel && c === path.join(gameDir, strippedRel)) {
+        const parent = path.dirname(c);
+        if (parent && parent !== c && fs.existsSync(parent)) return c;
+      }
+    }
+    const foundByParent = candidates.find((c) => {
+      const parent = path.dirname(c);
+      return parent && parent !== c && fs.existsSync(parent);
+    });
+    if (foundByParent) return foundByParent;
   }
   if (fs.existsSync(path.join(gameDir, 'TRTEXT'))) return path.join(gameDir, 'TRTEXT');
   if (targetRelativeDir) return path.join(gameDir, targetRelativeDir);

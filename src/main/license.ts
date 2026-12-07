@@ -118,6 +118,8 @@ export function validateKeyFormat(key: string): { valid: boolean; gameId?: strin
   if (prefix === 'RE2R') gameId = 'resident-evil-2-remake';
   if (prefix === 'RLPA') gameId = 'rusty-lake-paradise';
   if (prefix === 'MAFI') gameId = 'mafia-definitive-edition';
+  if (prefix === 'MAF2') gameId = 'mafia-ii-definitive-edition';
+  if (prefix === 'CPK') gameId = 'cyberpunk-2077';
   if (prefix === 'DBH') gameId = 'detroit-become-human';
 
   return { valid: true, gameId };

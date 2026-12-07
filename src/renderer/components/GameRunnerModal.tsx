@@ -190,6 +190,13 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
             return;
           }
         } catch {}
+        setDownloadProgress(null);
+        setDownloadInfo(null);
+        if (data === 'Tayyor') {
+          setLaunching(false);
+          setStatusMessage('');
+          return;
+        }
         setStatusMessage(data);
       }
     });
@@ -423,6 +430,8 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
         setStatusMessage('');
         setLaunching(false);
       } else {
+        setDownloadProgress(null);
+        setDownloadInfo(null);
         setSuccessMessage("O'yin o'zbekcha subtitrlar bilan ishga tushirildi!");
       }
     } catch (err: any) {

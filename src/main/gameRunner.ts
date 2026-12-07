@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import https from 'https';
 import http from 'http';
-import { app } from 'electron';
+import { app, shell } from 'electron';
 import { isGameActivated } from './license';
 import { decryptData } from './crypto';
 import { isRangePatch, applyRangePatch, restoreRangePatch, POWERSHELL_RANGE_RESTORE } from './rangePatch';
@@ -70,9 +70,37 @@ const DEFAULT_STARTUP_GRACE_SEC = 30;
 interface LaunchPlan {
   /** Ishga tushiriladigan exe (o'yinning o'zi yoki uning launcheri) */
   exePath: string;
+  /** Steam orqali ochilishi shart bo'lgan o'yinlar uchun AppID (steam://rungameid/<id>) */
+  steamAppId?: string;
   /** Kuzatiladigan o'yin jarayoni nomining boshi */
   processPattern: string;
   startupGraceSec: number;
+}
+
+/**
+ * Steam kutubxonasidagi (steamapps/common/<folder>) o'yin uchun appmanifest_*.acf dan AppID ni aniqlash
+ */
+function detectSteamAppId(gameDir: string): string | undefined {
+  try {
+    const folderName = path.basename(gameDir).toLowerCase();
+    const commonDir = path.dirname(gameDir);
+    if (path.basename(commonDir).toLowerCase() !== 'common') return undefined;
+    const steamAppsDir = path.dirname(commonDir);
+    if (!fs.existsSync(steamAppsDir)) return undefined;
+
+    const files = fs.readdirSync(steamAppsDir).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
+    for (const f of files) {
+      try {
+        const content = fs.readFileSync(path.join(steamAppsDir, f), 'utf8');
+        const installDirMatch = content.match(/"installdir"\s+"([^"]+)"/i);
+        if (installDirMatch && installDirMatch[1].toLowerCase() === folderName) {
+          const appIdMatch = content.match(/"appid"\s+"(\d+)"/i);
+          if (appIdMatch) return appIdMatch[1];
+        }
+      } catch {}
+    }
+  } catch {}
+  return undefined;
 }
 
 /**
@@ -97,6 +125,80 @@ export function resolveLaunchPlan(config: GameLaunchConfig, gameDir: string): La
       exePath: starter || config.gameExePath,
       processPattern: 'RDR2',
       startupGraceSec: 300,
+    };
+  }
+
+  if (config.gameId === 'mafia-definitive-edition') {
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameDir, '2kLauncherRemoved.txt')) ||
+      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+    if (isSteam) {
+      const steamAppId = detectSteamAppId(gameDir) || '1030840';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'mafiadefinitiveedition',
+        startupGraceSec: 180,
+      };
+    }
+  }
+
+  if (config.gameId === 'mafia-ii-definitive-edition') {
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameDir, 'steam_api64.dll')) ||
+      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+    if (isSteam) {
+      const steamAppId = detectSteamAppId(gameDir) || detectSteamAppId(path.dirname(gameDir)) || '1030830';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'Mafia II Definitive Edition',
+        startupGraceSec: 180,
+      };
+    }
+  }
+
+  if (
+    config.gameId === 'cyberpunk-2077' ||
+    config.gameId.toLowerCase().includes('cyberpunk')
+  ) {
+    // Cyberpunk2077.exe odatda <root>/bin/x64 ichida, REDprelauncher.exe esa <root> da joylashgan
+    const gameRootDir =
+      path.basename(gameDir).toLowerCase() === 'x64' &&
+      path.basename(path.dirname(gameDir)).toLowerCase() === 'bin'
+        ? path.resolve(gameDir, '../..')
+        : gameDir;
+
+    const isSteam =
+      config.variantKey === 'steam' ||
+      fs.existsSync(path.join(gameRootDir, 'Steam', 'launcher-configuration.json')) ||
+      fs.existsSync(path.join(gameRootDir, 'bin', 'x64', 'GameServicesSteam.dll')) ||
+      fs.existsSync(path.join(gameDir, 'GameServicesSteam.dll')) ||
+      gameRootDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+
+    if (isSteam) {
+      const steamAppId =
+        detectSteamAppId(gameRootDir) ||
+        detectSteamAppId(gameDir) ||
+        detectSteamAppId(path.dirname(gameDir)) ||
+        '1091500';
+      return {
+        exePath: config.gameExePath,
+        steamAppId,
+        processPattern: 'Cyberpunk2077',
+        startupGraceSec: 300,
+      };
+    }
+
+    // Torrent / GOG versiyasi: foydalanuvchi REDprelauncher.exe tanlagan bo'lsa ham
+    // bin/x64/Cyberpunk2077.exe ni ochamiz va Cyberpunk2077 jarayonini kuzatamiz
+    const directExe = path.join(gameRootDir, 'bin', 'x64', 'Cyberpunk2077.exe');
+    return {
+      exePath: /^redprelauncher$/i.test(rawExeName) && fs.existsSync(directExe) ? directExe : config.gameExePath,
+      processPattern: 'Cyberpunk2077',
+      startupGraceSec: 180,
     };
   }
 
@@ -328,10 +430,15 @@ export function evaluateVariantRules(
   };
 
   const resolveFileInDirs = (dir: string, fileName: string): string | null => {
-    const p1 = path.join(dir, fileName);
-    if (fs.existsSync(p1)) return p1;
-    const p2 = path.join(gameDir, fileName);
-    if (fs.existsSync(p2)) return p2;
+    const candidates = [
+      path.join(dir, fileName),
+      path.join(gameDir, fileName),
+      path.resolve(gameDir, '..', fileName),
+      path.resolve(gameDir, '../..', fileName),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
     return null;
   };
 
@@ -465,14 +572,51 @@ export function findSubtitleSource(
  */
 export function resolveTargetDir(gameDir: string, targetRelativeDir?: string): string {
   if (targetRelativeDir) {
-    const candidates = [
+    const normalizedRel = targetRelativeDir.replace(/\\/g, '/').trim();
+    const strippedRel = normalizedRel.replace(/^(\.\.\/)+/, '');
+    const candidates: string[] = [];
+    // Agar ../../ bilan boshlansa, avval gameDir ning o'zida strippedRel (masalan archive/pc/mod)
+    // yoki uning ota papkasi (archive/pc) bor-yo'qligini tekshiramiz — REDprelauncher.exe tanlanganda
+    // oldin tashqarida yaratilib qolgan ../archive/pc/mod ga tushib qolmasligi uchun.
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(path.join(gameDir, strippedRel));
+    }
+    candidates.push(
       path.join(gameDir, targetRelativeDir),
       path.resolve(gameDir, '../../..', targetRelativeDir),
       path.resolve(gameDir, '../..', targetRelativeDir),
-      path.resolve(gameDir, '..', targetRelativeDir),
-    ];
+      path.resolve(gameDir, '..', targetRelativeDir)
+    );
+    if (strippedRel && strippedRel !== normalizedRel) {
+      candidates.push(
+        path.resolve(gameDir, '../..', strippedRel),
+        path.resolve(gameDir, '..', strippedRel)
+      );
+    }
     for (const c of candidates) {
       if (fs.existsSync(c)) {
+        return c;
+      }
+      // Agar gameDir ichidagi strippedRel ning ota papkasi (masalan <root>/archive/pc) mavjud bo'lsa,
+      // tashqaridagi (../../) eski papkaga o'tmasdan shu yerning o'zida yaratamiz.
+      if (strippedRel && strippedRel !== normalizedRel && c === path.join(gameDir, strippedRel)) {
+        const parent = path.dirname(c);
+        if (parent && parent !== c && fs.existsSync(parent)) {
+          try {
+            fs.mkdirSync(c, { recursive: true });
+          } catch {}
+          return c;
+        }
+      }
+    }
+    // Maqsad papka hali yaratilmagan bo'lsa (masalan Cyberpunk 2077 da archive/pc/mod),
+    // uning ota papkasi (archive/pc) mavjud bo'lgan nomzodni tanlaymiz.
+    for (const c of candidates) {
+      const parent = path.dirname(c);
+      if (parent && parent !== c && fs.existsSync(parent)) {
+        try {
+          fs.mkdirSync(c, { recursive: true });
+        } catch {}
         return c;
       }
     }
@@ -567,6 +711,14 @@ export async function downloadSubtitleFile(
 
       if (res.statusCode !== 200) {
         return reject(new Error(`Server javobi: HTTP ${res.statusCode}`));
+      }
+
+      const contentType = String(res.headers['content-type'] || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        res.resume();
+        return reject(
+          new Error("Yuklab olish havolasi fayl o'rniga HTML sahifa qaytardi (Google Drive limiti yoki noto'g'ri havola).")
+        );
       }
 
       const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
@@ -1153,28 +1305,45 @@ export async function launchGameWithProtection(
 
     // 4. Launch Game process
     let gameProcess: ChildProcess | null = null;
-    try {
-      gameProcess = await spawnGameProcess(plan.exePath, gameDir);
-    } catch (spawnErr: any) {
-      let started = false;
-      if (needsElevation(spawnErr)) {
-        onStatusUpdate("O'yin administrator ruxsatini so'rayapti...");
-        try {
-          await startGameElevated(plan.exePath, gameDir);
-          started = true;
-        } catch {}
-      }
-      if (!started) {
+    if (plan.steamAppId) {
+      try {
+        onStatusUpdate("Steam orqali o'yin ishga tushirilmoqda...");
+        await shell.openExternal(`steam://rungameid/${plan.steamAppId}`);
+      } catch (steamErr: any) {
         if (shouldInject && injectedList.length > 0) {
           await restoreInjectedFiles(injectedList, config.gameExePath);
           clearLastInjectedManifest(config.gameId);
         }
         return {
           success: false,
-          message: needsElevation(spawnErr)
-            ? "O'yin administrator ruxsatisiz ishga tushmaydi. So'rov oynasida \"Ha\" ni bosing yoki o'yin exe faylining Compatibility sozlamasidan \"Run this program as an administrator\" belgisini olib tashlang."
-            : `O'yinni ishga tushirib bo'lmadi: ${hideFileDetails(spawnErr)}`,
+          message: `Steam orqali o'yinni ochib bo'lmadi. Steam ilovasi o'rnatilgan va ochiqligini tekshiring: ${hideFileDetails(steamErr)}`,
         };
+      }
+    } else {
+      const launchCwd = path.dirname(plan.exePath);
+      try {
+        gameProcess = await spawnGameProcess(plan.exePath, launchCwd);
+      } catch (spawnErr: any) {
+        let started = false;
+        if (needsElevation(spawnErr)) {
+          onStatusUpdate("O'yin administrator ruxsatini so'rayapti...");
+          try {
+            await startGameElevated(plan.exePath, launchCwd);
+            started = true;
+          } catch {}
+        }
+        if (!started) {
+          if (shouldInject && injectedList.length > 0) {
+            await restoreInjectedFiles(injectedList, config.gameExePath);
+            clearLastInjectedManifest(config.gameId);
+          }
+          return {
+            success: false,
+            message: needsElevation(spawnErr)
+              ? "O'yin administrator ruxsatisiz ishga tushmaydi. So'rov oynasida \"Ha\" ni bosing yoki o'yin exe faylining Compatibility sozlamasidan \"Run this program as an administrator\" belgisini olib tashlang."
+              : `O'yinni ishga tushirib bo'lmadi: ${hideFileDetails(spawnErr)}`,
+          };
+        }
       }
     }
 
