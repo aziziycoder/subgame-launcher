@@ -202,6 +202,26 @@ export function resolveLaunchPlan(config: GameLaunchConfig, gameDir: string): La
     };
   }
 
+  // Boshqa barcha Steam o'yinlari (masalan Hollow Knight va h.k.):
+  // steamapps/common/<folder> ichida bo'lsa va appmanifest_<id>.acf topilsa,
+  // .exe ni to'g'ridan-to'g'ri emas, steam://rungameid/<id> orqali ochamiz.
+  // Aks holda SteamAPI_RestartAppIfNecessary .exe ni 1 soniyada yopib qayta ochadi
+  // va launcher watcher tarjimani o'yin ochilmasdan oldin tiklab yuboradi!
+  const detectedSteamAppId =
+    detectSteamAppId(gameDir) || detectSteamAppId(path.dirname(gameDir));
+  if (
+    detectedSteamAppId &&
+    (config.variantKey === 'steam' ||
+      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`))
+  ) {
+    return {
+      exePath: config.gameExePath,
+      steamAppId: detectedSteamAppId,
+      processPattern,
+      startupGraceSec: 120,
+    };
+  }
+
   return { exePath: config.gameExePath, processPattern, startupGraceSec: DEFAULT_STARTUP_GRACE_SEC };
 }
 
