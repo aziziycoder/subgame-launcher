@@ -208,10 +208,12 @@ function filesEqual(a: string, b: string): boolean {
 function isRangeApplied(file: string, patch: Buffer): boolean {
   try {
     const parsed = parseRangePatch(patch);
-    if (fs.statSync(file).size !== parsed.targetSize) return false;
+    const stSize = fs.statSync(file).size;
+    if (stSize !== parsed.newSize) return false;
     const fd = fs.openSync(file, 'r');
     try {
       for (const e of parsed.entries) {
+        if (e.offset + e.data.length > stSize) return false;
         const cur = Buffer.alloc(e.data.length);
         fs.readSync(fd, cur, 0, e.data.length, e.offset);
         if (!cur.equals(e.data)) return false;

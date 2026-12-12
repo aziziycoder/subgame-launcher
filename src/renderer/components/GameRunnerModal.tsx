@@ -12,9 +12,12 @@ function formatSize(bytes: number): string {
   return '0 MB';
 }
 
+function isSteamVariant(key?: string, label?: string): boolean {
+  return `${key || ''} ${label || ''}`.toLowerCase().includes('steam');
+}
+
 function renderVariantIcon(key: string, label: string) {
-  const haystack = `${key} ${label}`.toLowerCase();
-  if (haystack.includes('steam')) {
+  if (isSteamVariant(key, label)) {
     return (
       <svg viewBox="0 0 65 65" className="w-4 h-4 shrink-0" xmlns="http://www.w3.org/2000/svg">
         <defs>
@@ -68,6 +71,7 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [launchMode, setLaunchMode] = useState<'subtitle' | 'dubbing'>(game.hasDubbing ? 'dubbing' : 'subtitle');
   const [localDubInfo, setLocalDubInfo] = useState<{ installed: boolean; totalBytes: number } | null>(null);
+  const [detectingSteam, setDetectingSteam] = useState(false);
 
   const hasVariants = Array.isArray(game.variants) && game.variants.length >= 2;
   const [selectedVariantKey, setSelectedVariantKey] = useState<string>(() => {
@@ -114,12 +118,38 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     : `subgame_sub_version_${game.id}`;
 
   useEffect(() => {
-    // Load previously saved path if exists
+    let isMounted = true;
     const saved = localStorage.getItem(`subgame_exe_${game.id}`);
     if (saved) {
       setExePath(saved);
+    } else if (window.subgame?.findSteamGameExe) {
+      setDetectingSteam(true);
+      window.subgame
+        .findSteamGameExe({
+          steamAppId: game.steamAppId,
+          title: game.title,
+          expectedExeName: effectiveExeName,
+        })
+        .then((res) => {
+          if (!isMounted || !res?.exePath) return;
+          setExePath((cur) => {
+            if (cur) return cur;
+            try {
+              localStorage.setItem(`subgame_exe_${game.id}`, res.exePath);
+            } catch {}
+            return res.exePath;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (isMounted) setDetectingSteam(false);
+        });
     }
+    return () => { isMounted = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game.id]);
 
+  useEffect(() => {
     let isMounted = true;
     async function checkInstalledVersion() {
       setCheckingVersion(true);
@@ -332,6 +362,38 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
       ? game.variants!.find((v) => v.key === variantDetection.detectedKey) || null
       : null;
 
+  const tryAutoDetectSteamPath = async (
+    expectedExe?: string,
+    opts?: { showNotice?: boolean; showNotFound?: boolean }
+  ) => {
+    if (!window.subgame?.findSteamGameExe) return false;
+    setDetectingSteam(true);
+    try {
+      const res = await window.subgame.findSteamGameExe({
+        steamAppId: game.steamAppId,
+        title: game.title,
+        expectedExeName: expectedExe || effectiveExeName,
+      });
+      if (res?.exePath) {
+        setExePath(res.exePath);
+        try {
+          localStorage.setItem(`subgame_exe_${game.id}`, res.exePath);
+        } catch {}
+        setError(null);
+        if (opts?.showNotice) {
+          setSuccessMessage('Steam kutubxonasidan o‘yin fayli avtomatik topildi!');
+        }
+        return true;
+      }
+      if (opts?.showNotFound) {
+        setError("Steam kutubxonasida ushbu o‘yin topilmadi. Iltimos, .exe faylni qo‘lda tanlang.");
+      }
+    } catch {} finally {
+      setDetectingSteam(false);
+    }
+    return false;
+  };
+
   const handleSelectVariant = (key: string) => {
     setSelectedVariantKey(key);
     try {
@@ -339,6 +401,14 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     } catch {}
     setError(null);
     setSuccessMessage(null);
+
+    const chosen = game.variants?.find((v) => v.key === key);
+    if (isSteamVariant(key, chosen?.label)) {
+      const alreadySteamPath = /[\\/]steamapps[\\/]common[\\/]/i.test(exePath);
+      if (!exePath || !alreadySteamPath) {
+        void tryAutoDetectSteamPath(chosen?.defaultExeName || game.defaultExeName, { showNotice: true });
+      }
+    }
   };
 
   const handleInstallSubtitle = async () => {
@@ -536,6 +606,21 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
               <FolderOpen className="w-4 h-4 text-[#A3E635]" />
               Tanlash
             </button>
+            {window.subgame?.findSteamGameExe && (
+              <button
+                type="button"
+                onClick={() => void tryAutoDetectSteamPath(effectiveExeName, { showNotice: true, showNotFound: true })}
+                disabled={detectingSteam}
+                title="Steam kutubxonasidan avtomatik topish"
+                className="px-3 py-2.5 bg-[#141821] hover:bg-[#134b7e]/40 text-gray-200 rounded-xl text-xs font-semibold flex items-center justify-center transition-all shrink-0 border border-[#2A3245] hover:border-[#1387b8] cursor-pointer disabled:opacity-50"
+              >
+                {detectingSteam ? (
+                  <Loader2 className="w-4 h-4 text-[#38BDF8] animate-spin" />
+                ) : (
+                  renderVariantIcon('steam', 'Steam')
+                )}
+              </button>
+            )}
           </div>
           <div className="flex items-center justify-between text-[11px] text-gray-400">
             <span>

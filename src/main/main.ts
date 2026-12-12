@@ -34,6 +34,7 @@ function isSafeHttpsUrl(rawUrl: string): boolean {
 import { getHardwareId } from './hwid';
 import { loadLicenseStore, activateLicense } from './license';
 import { launchGameWithProtection, injectSubtitleFile, getSubtitleCacheDir, evaluateVariantRules } from './gameRunner';
+import { findSteamGameExe } from './steamFinder';
 import { getSubtitleRemovalInfo, removeSubtitles } from './subtitleRemover';
 import { compareSemver, verifyPatchDir, readBlockedPatchVersions } from './patchVerify';
 
@@ -310,6 +311,11 @@ ipcMain.handle('get-subtitle-version', (_, gameId: string, variantKey?: string) 
 // IPC: Detect matching game variant from game folder
 ipcMain.handle('detect-game-variants', (_, exePath: string, targetRelativeDir: string | undefined, variants: any[]) => {
   return evaluateVariantRules(exePath, targetRelativeDir, variants);
+});
+
+// IPC: Auto-find installed Steam game executable via registry + libraryfolders.vdf + appmanifest
+ipcMain.handle('find-steam-game-exe', (_, query: { steamAppId?: string; title?: string; expectedExeName?: string }) => {
+  return findSteamGameExe(query || {});
 });
 
 // IPC: Check if local dubbing files are present in the game folder

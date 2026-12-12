@@ -539,12 +539,17 @@ export function findSubtitleSource(
   variantKey?: string
 ): { path: string; isEncrypted: boolean } | null {
   const encName = `${fileName}.enc`;
+  const baseName = path.basename(fileName);
+  const candidateNames =
+    baseName && baseName !== fileName
+      ? [encName, fileName, `${baseName}.enc`, baseName]
+      : [encName, fileName];
   const userCache = getSubtitleCacheDir(gameId, variantKey);
   const safeVariant = variantKey && /^[a-z0-9._-]+$/i.test(variantKey.trim()) ? variantKey.trim() : '';
 
   const resPath = process.resourcesPath;
   // Avval shifrlangan .enc faylni qidiramiz, keyin asl faylni
-  for (const f of [encName, fileName]) {
+  for (const f of candidateNames) {
     const candidatePaths = [
       path.join(userCache, f),
       ...(safeVariant && resPath ? [
@@ -899,9 +904,13 @@ export async function injectSubtitleFile(
         } catch {}
       } else {
         for (const f of fileNames) {
-          const testFile = path.join(userSubDir, f);
-          const testEnc = path.join(userSubDir, `${f}.enc`);
-          if (fs.existsSync(testFile) || fs.existsSync(testEnc)) {
+          const base = path.basename(f);
+          const namesToCheck = base !== f ? [f, base] : [f];
+          if (
+            namesToCheck.some(
+              (nf) => fs.existsSync(path.join(userSubDir, nf)) || fs.existsSync(path.join(userSubDir, `${nf}.enc`))
+            )
+          ) {
             needsVersionUpdate = true;
             break;
           }
@@ -910,12 +919,16 @@ export async function injectSubtitleFile(
 
       if (needsVersionUpdate) {
         for (const f of fileNames) {
-          try {
-            const oldFile = path.join(userSubDir, f);
-            const oldEnc = path.join(userSubDir, `${f}.enc`);
-            if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
-            if (fs.existsSync(oldEnc)) fs.unlinkSync(oldEnc);
-          } catch {}
+          const base = path.basename(f);
+          const namesToClean = base !== f ? [f, base] : [f];
+          for (const nf of namesToClean) {
+            try {
+              const oldFile = path.join(userSubDir, nf);
+              const oldEnc = path.join(userSubDir, `${nf}.enc`);
+              if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
+              if (fs.existsSync(oldEnc)) fs.unlinkSync(oldEnc);
+            } catch {}
+          }
         }
         try {
           fs.rmSync(path.join(userSubDir, EXTRA_GAME_DIR), { recursive: true, force: true });

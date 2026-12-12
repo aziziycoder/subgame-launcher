@@ -140,6 +140,7 @@ export function serializeRangePatch(patch: {
 }
 
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest();
+const EMPTY_SHA256 = sha(Buffer.alloc(0));
 
 function readAt(fd: number, offset: number, length: number): Buffer {
   const b = Buffer.alloc(length);
@@ -217,6 +218,15 @@ export function applyRangePatch(targetFile: string, patchBuf: Buffer, backupFile
     const backupEntries: RangePatchEntry[] = [];
     let alreadyPatched = 0;
     for (const e of patch.entries) {
+      if (e.offset >= patch.targetSize) {
+        if (patch.version !== 2 || e.offset + e.data.length > patch.newSize || !e.sha256.equals(EMPTY_SHA256)) {
+          throw new Error(
+            "O'yin fayllari kutilgan holatda emas. O'yinning boshqa versiyasi o'rnatilgan bo'lishi mumkin; fayllarni Steam orqali tekshiring."
+          );
+        }
+        // EOF dan keyingi yangi baytlar: asl faylda o'qiladigan/zaxiralanadigan bayt yo'q; tiklashda ftruncate qisqartiradi
+        continue;
+      }
       const cur = readAt(fd, e.offset, e.data.length);
       if (sha(cur).equals(e.sha256)) {
         backupEntries.push({ offset: e.offset, sha256: sha(e.data), data: cur });

@@ -77,6 +77,11 @@ export interface SubGameApi {
     detectedKey: string | null;
     results: Record<string, { matched: boolean; reasons: string[] }>;
   }>;
+  findSteamGameExe?: (query: {
+    steamAppId?: string;
+    title?: string;
+    expectedExeName?: string;
+  }) => Promise<{ exePath: string; appId?: string; installDir: string } | null>;
   checkLocalDubbing?: (gameId: string, exePath: string) => Promise<{ installed: boolean; totalBytes: number }>;
   onStatusUpdate: (callback: (status: any) => void) => () => void;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => void;

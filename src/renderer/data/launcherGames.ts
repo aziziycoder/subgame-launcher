@@ -40,6 +40,7 @@ export interface LauncherGame {
   dubbingPrice?: string;
   dubbingVersion?: string;
   dubbingDownloadUrl?: string;
+  steamAppId?: string;
   variants?: LauncherSubtitleVariant[];
 }
 
