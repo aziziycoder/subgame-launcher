@@ -17,6 +17,7 @@ function isSteamVariant(key?: string, label?: string): boolean {
 }
 
 function renderVariantIcon(key: string, label: string) {
+  const haystack = `${key} ${label}`.toLowerCase();
   if (isSteamVariant(key, label)) {
     return (
       <svg viewBox="0 0 65 65" className="w-4 h-4 shrink-0" xmlns="http://www.w3.org/2000/svg">
