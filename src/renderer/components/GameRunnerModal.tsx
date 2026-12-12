@@ -74,6 +74,7 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
   const [detectingSteam, setDetectingSteam] = useState(false);
 
   const hasVariants = Array.isArray(game.variants) && game.variants.length >= 2;
+  const hasSteamVariant = Array.isArray(game.variants) && game.variants.some((v) => isSteamVariant(v.key, v.label));
   const [selectedVariantKey, setSelectedVariantKey] = useState<string>(() => {
     if (!hasVariants) return '';
     const savedVar = localStorage.getItem(`subgame_variant_${game.id}`);
@@ -88,6 +89,13 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
   const activeVariant = hasVariants
     ? game.variants!.find((v) => v.key === selectedVariantKey) || game.variants![0]
     : null;
+  const isSteamVariantActive =
+    hasSteamVariant &&
+    Boolean(
+      activeVariant
+        ? isSteamVariant(activeVariant.key, activeVariant.label)
+        : game.variants?.length === 1 && isSteamVariant(game.variants[0].key, game.variants[0].label)
+    );
   const variantKey = activeVariant?.key;
   const effectiveTargetFileName = activeVariant ? activeVariant.targetFileName : game.targetFileName;
   const effectiveTargetRelativeDir = activeVariant
@@ -122,7 +130,7 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
     const saved = localStorage.getItem(`subgame_exe_${game.id}`);
     if (saved) {
       setExePath(saved);
-    } else if (window.subgame?.findSteamGameExe) {
+    } else if (isSteamVariantActive && window.subgame?.findSteamGameExe) {
       setDetectingSteam(true);
       window.subgame
         .findSteamGameExe({
@@ -606,7 +614,7 @@ export const GameRunnerModal: React.FC<GameRunnerModalProps> = ({ game, onClose 
               <FolderOpen className="w-4 h-4 text-[#A3E635]" />
               Tanlash
             </button>
-            {window.subgame?.findSteamGameExe && (
+            {isSteamVariantActive && window.subgame?.findSteamGameExe && (
               <button
                 type="button"
                 onClick={() => void tryAutoDetectSteamPath(effectiveExeName, { showNotice: true, showNotFound: true })}
