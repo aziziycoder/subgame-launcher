@@ -59,6 +59,11 @@ export interface SubGameApi {
     detectedKey: string | null;
     results: Record<string, { matched: boolean; reasons: string[] }>;
   }>;
+  findSteamGameExe: (query: {
+    steamAppId?: string;
+    title?: string;
+    expectedExeName?: string;
+  }) => Promise<{ exePath: string; appId?: string; installDir: string } | null>;
   checkLocalDubbing: (gameId: string, exePath: string) => Promise<{ installed: boolean; totalBytes: number }>;
   onStatusUpdate: (callback: (status: any) => void) => () => void;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => void;
@@ -83,6 +88,7 @@ const api: SubGameApi = {
   getSubtitleVersion: (gameId: string, variantKey?: string) => ipcRenderer.invoke('get-subtitle-version', gameId, variantKey),
   detectGameVariants: (exePath: string, targetRelativeDir: string | undefined, variants: any[]) =>
     ipcRenderer.invoke('detect-game-variants', exePath, targetRelativeDir, variants),
+  findSteamGameExe: (query) => ipcRenderer.invoke('find-steam-game-exe', query),
   checkLocalDubbing: (gameId: string, exePath: string) => ipcRenderer.invoke('check-local-dubbing', gameId, exePath),
   onStatusUpdate: (callback) => {
     const handler = (_: any, status: string) => callback(status);

@@ -25,6 +25,34 @@ function field(...values: any[]): string | undefined {
   return undefined;
 }
 
+function extractSteamAppId(data: any, id: string): string | undefined {
+  const links = data.officialStoreLinks || data.official_store_links;
+  if (Array.isArray(links)) {
+    for (const l of links) {
+      const url = typeof l?.url === 'string' ? l.url : '';
+      const m = url.match(/store\.steampowered\.com\/app\/(\d+)/i);
+      if (m?.[1]) return m[1];
+    }
+  }
+  const KNOWN_APP_IDS: Record<string, string> = {
+    'assassins-creed-odyssey': '812140',
+    'cyberpunk-2077': '1091500',
+    'red-dead-redemption-2': '1174180',
+    'mafia-definitive-edition': '1030840',
+    'mafia-ii-definitive-edition': '1030830',
+    'hollow-knight': '367520',
+    'stray': '1332010',
+    'a-plague-tale-innocence': '752590',
+    'a-plague-tale-requiem': '1182900',
+    'a-way-out': '1222700',
+    'little-nightmares': '424840',
+    'tomb-raider': '203160',
+    'resident-evil-2-remake': '883710',
+    'detroit-become-human': '1222140',
+  };
+  return KNOWN_APP_IDS[id];
+}
+
 /**
  * Fetch games list purely and dynamically from the backend for the Launcher.
  * 100% dynamic from the central database, no static array fallback.
@@ -131,6 +159,7 @@ function mapRawGameToLauncherGame(data: any, fallbackId?: string): LauncherGame 
     dubbingPrice,
     dubbingVersion,
     dubbingDownloadUrl,
+    steamAppId: extractSteamAppId(data, id),
     variants: variants.length > 0 ? variants : undefined,
   };
 }
