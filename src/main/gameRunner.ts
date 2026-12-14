@@ -147,8 +147,8 @@ export function resolveLaunchPlan(config: GameLaunchConfig, gameDir: string): La
   if (config.gameId === 'mafia-ii-definitive-edition') {
     const isSteam =
       config.variantKey === 'steam' ||
-      fs.existsSync(path.join(gameDir, 'steam_api64.dll')) ||
-      gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`);
+      (config.variantKey !== 'torrent' &&
+        gameDir.toLowerCase().includes(`${path.sep}steamapps${path.sep}common${path.sep}`));
     if (isSteam) {
       const steamAppId = detectSteamAppId(gameDir) || detectSteamAppId(path.dirname(gameDir)) || '1030830';
       return {
